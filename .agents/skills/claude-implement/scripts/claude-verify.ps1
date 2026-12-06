@@ -66,7 +66,8 @@ function Relative-Path([string]$FullName) {
 function Is-Protected([string]$Path) {
     $p = $Path.Replace("\", "/")
     $name = [IO.Path]::GetFileName($p)
-    if ($p -ieq ".git/config" -or $p -ilike ".git/hooks/*") { return $true }
+    if ($p -ieq ".git/config" -or $p -ieq ".git/config.worktree" -or $p -ieq ".git/packed-refs" -or
+        $p -ieq ".git/info/exclude" -or $p -ilike ".git/hooks/*" -or $p -ilike ".git/refs/*") { return $true }
     if ($name -ieq ".env" -or $name -ilike ".env.*") { return $true }
     return $name -imatch '\.(pem|key|p12|pfx)$'
 }
@@ -136,14 +137,18 @@ function Protected-State {
         $rel = Relative-Path $item.FullName
         if (Is-Protected $rel) { $state[$rel] = File-State $item.FullName }
     }
-    $gitConfig = Invoke-Git @("rev-parse", "--path-format=absolute", "--git-path", "config")
-    if (Test-Path -LiteralPath $gitConfig -PathType Leaf) { $state[".git/config"] = File-State $gitConfig }
-    $hooks = Invoke-Git @("rev-parse", "--path-format=absolute", "--git-path", "hooks")
-    if (Test-Path -LiteralPath $hooks -PathType Container) {
-        foreach ($item in (Get-ChildItem -LiteralPath $hooks -Recurse -Force |
-            Where-Object { -not $_.PSIsContainer })) {
-            $hookRel = $item.FullName.Substring($hooks.Length).TrimStart("\", "/").Replace("\", "/")
-            $state[".git/hooks/$hookRel"] = File-State $item.FullName
+    foreach ($name in @("config", "config.worktree", "packed-refs", "info/exclude")) {
+        $gp = Invoke-Git @("rev-parse", "--path-format=absolute", "--git-path", $name)
+        if (Test-Path -LiteralPath $gp -PathType Leaf) { $state[".git/$name"] = File-State $gp }
+    }
+    foreach ($dirName in @("hooks", "refs")) {
+        $dir = Invoke-Git @("rev-parse", "--path-format=absolute", "--git-path", $dirName)
+        if (Test-Path -LiteralPath $dir -PathType Container) {
+            foreach ($item in (Get-ChildItem -LiteralPath $dir -Recurse -Force |
+                Where-Object { -not $_.PSIsContainer })) {
+                $subRel = $item.FullName.Substring($dir.Length).TrimStart("\", "/").Replace("\", "/")
+                $state[".git/$dirName/$subRel"] = File-State $item.FullName
+            }
         }
     }
     return $state
@@ -151,14 +156,48 @@ function Protected-State {
 
 function Current-State {
     return [ordered]@{
-        version = 1
+        version = 2
         implementation = "powershell"
         repo = $script:RepoRoot
         head = Invoke-Git @("rev-parse", "HEAD")
         branch = Invoke-Git @("symbolic-ref", "--quiet", "--short", "HEAD") -AllowFailure
-        status = Invoke-Git @("-c", "core.quotepath=true", "status", "--porcelain=v1", "--untracked-files=all")
+        status = Invoke-Git @("-c", "core.excludesFile=", "-c", "core.quotepath=true", "status", "--porcelain=v1", "--untracked-files=all")
         protected = Protected-State
     }
+}
+
+function Status-Paths {
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = "git"
+    $psi.Arguments = '-C "' + $script:RepoRoot + '" -c core.excludesFile= status --porcelain=v1 -z --untracked-files=all'
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    $proc = [Diagnostics.Process]::Start($psi)
+    $text = $proc.StandardOutput.ReadToEnd()
+    $proc.WaitForExit()
+    if ($proc.ExitCode -ne 0) { throw "git status failed" }
+    $tokens = $text.Split([char]0)
+    $paths = New-Object Collections.Generic.List[string]
+    $i = 0
+    while ($i -lt $tokens.Count) {
+        $entry = $tokens[$i]; $i++
+        if ($entry.Length -lt 4) { continue }
+        $paths.Add($entry.Substring(3))
+        if ($entry.Substring(0, 2) -match '[RC]' -and $i -lt $tokens.Count) { $paths.Add($tokens[$i]); $i++ }
+    }
+    return $paths
+}
+
+function Is-Customization([string]$Path) {
+    $parts = $Path.Replace("\", "/").Split("/")
+    $last = $parts.Count - 1
+    if (@("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md", ".mcp.json") -contains $parts[$last]) { return $true }
+    for ($i = 0; $i -lt $last; $i++) {
+        if (@(".claude", ".agents", ".agent", "_agents", "_agent", ".codex", ".gemini") -contains $parts[$i]) { return $true }
+        if ($parts[$i] -ieq ".github" -and $i + 1 -lt $last -and $parts[$i + 1] -ieq "workflows") { return $true }
+    }
+    return $false
 }
 
 function Same-Value($A, $B) {
@@ -188,7 +227,7 @@ try {
 
     if (-not (Test-Path -LiteralPath $snapshotFull -PathType Leaf)) { Fail "Snapshot not found" }
     $before = Get-Content -LiteralPath $snapshotFull -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($before.version -ne 1 -or $before.implementation -cne "powershell" -or $before.repo -ine $script:RepoRoot) {
+    if ($before.version -ne 2 -or $before.implementation -cne "powershell" -or $before.repo -ine $script:RepoRoot) {
         Fail "Snapshot format, implementation, or repository mismatch"
     }
     $after = Current-State
@@ -202,6 +241,10 @@ try {
     Write-Output $after.status
     Write-Output "### git diff HEAD --stat"
     Write-Output (Invoke-Git @("diff", "HEAD", "--stat"))
+    $warned = New-Object Collections.Generic.HashSet[string]
+    foreach ($sp in (Status-Paths)) {
+        if ((Is-Customization $sp) -and $warned.Add($sp)) { Write-Output "[CLAUDE_VERIFY_CUSTOMIZATION] $sp" }
+    }
 
     $beforeProtected = @{}
     $before.protected.PSObject.Properties | ForEach-Object { $beforeProtected[$_.Name] = $_.Value }

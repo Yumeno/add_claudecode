@@ -1,102 +1,68 @@
 ---
 name: ask-claude-with-context
-description: Get a second opinion from Claude Code with file content, git diff, or git log attached as context. Use for code review, security audit, design review, or any question where Claude needs to see specific code or recent changes. Triggers on keywords like "review", "レビュー", "diff", "security", "セキュリティ", "監査", "audit", or when a file path is mentioned alongside a question.
+description: ファイルの内容、git diff、git log、複数の画像・PDFを添えて、Claude Codeにレビュー、監査、設計相談を依頼する。ユーザーがClaudeによるレビューやコンテキスト付きの確認を明示した場合に使う(例:「Claudeにレビューしてもらって」「Claudeにこのdiffを見せて」)。Claudeの名前が出ていない「レビューして」だけでは使わない。
 ---
 
-# ask-claude-with-context — コンテキスト付きで Claude Code にセカンドオピニオンを求める
+# ask-claude-with-context — コンテキスト付きでClaude Codeに質問する
 
-ファイル内容や `git diff`、画像・PDFを添えて Claude Code に
-質問・レビュー・監査を依頼します。添付は複数指定できます。
-
-## キーワードと収集されるコンテキスト
-
-| キーワード | 添えるコンテキスト |
-|---|---|
-| `review`, `レビュー`, `diff` | `git diff` + `git diff --staged` |
-| `security`, `セキュリティ`, `監査`, `audit` | `git diff` + 変更ファイル一覧 |
-| `log`, `履歴`, `history` | `git log --oneline -20` |
-| 既存ファイルへのパス | そのファイルの内容 |
+ファイルの内容や `git diff`、画像・PDFを添えて、Claude Codeに質問・レビュー・監査を依頼する。
+添えた内容は全てAnthropicへ送信される。編集はさせない。実装の委任には `claude-implement` を明示的に使う。
 
 ## 手順
 
-1. **このスキルディレクトリの絶対パスを特定する。** ランタイムが提供する skill のディレクトリ（この `SKILL.md` が置かれている場所）を `$SKILL_DIR` として扱う。`scripts/` はそこに同梱されている。
-   作業ディレクトリ（cwd）が skill ディレクトリと一致する保証はないため、必ず**絶対パス**でスクリプトを呼ぶ。
+1. **スクリプトの場所を決める。** この `SKILL.md` のディレクトリ直下の `scripts/` を絶対パスへ解決し、以下 `$SKILL_DIR/scripts` として扱う。現在の作業ディレクトリを前提にしない。
 
-2. **コンテキストを収集する。** スキル同梱のヘルパースクリプトをユーザーの引数で呼び出し、stdout を一時ファイルに保存する。
+2. **コンテキストを集める。** 依頼に必要なものだけを集め、stdoutをUTF-8の一時ファイル(リポジトリの外)へ保存する。
 
-   - Linux / macOS / WSL:
-     ```bash
-     TMPCTX=$(mktemp "${TMPDIR:-/tmp}/claude_ctx_XXXXXX.txt")
-     bash "$SKILL_DIR/scripts/collect-context.sh" "<ユーザーの引数全文>" > "$TMPCTX"
-     ```
-   - Windows (PowerShell):
-     ```powershell
-     $tmpCtx = Join-Path $env:TEMP ("claude_ctx_{0}.txt" -f (Get-Random))
-     powershell -ExecutionPolicy Bypass -NoProfile -File "$SKILL_DIR\scripts\collect-context.ps1" "<ユーザーの引数全文>" |
-         Out-File -FilePath $tmpCtx -Encoding UTF8
-     ```
+   | 依頼の種類 | `--mode` / `-Mode` | 集めるもの |
+   |---|---|---|
+   | レビュー、diff | `review` | `git diff` + `git diff --staged` |
+   | セキュリティ、監査 | `security` | 上に加えて変更ファイル一覧、未追跡ファイル一覧 |
+   | 履歴 | `log` | `git log --oneline -20` |
+   | ファイル指定のみ | `none` | `--file` / `-Path` で指定したファイル |
 
-   スペースを含むファイルパスは自動抽出に頼らず明示指定する:
-   - PowerShell: `collect-context.ps1 -Mode none -Path "C:\My Project\foo.ts"`
-   - bash: `collect-context.sh --mode none --file "/path/My Project/foo.ts"`
-   review/security/logも `-Mode` / `--mode` で明示できる。
-
-   ヘルパーが何も検出しなかった場合 (キーワード/ファイルパスなし)、ユーザーに何のコンテキストを添えたいか確認する、または明示的にファイルパスを聞く。
-
-3. **ラッパーを呼び出す。** このSkillに同梱された
-   `$SKILL_DIR/scripts/claude-wrapper.*` を絶対パスで呼ぶ。
-
-   - bash:
-     ```bash
-     bash "<絶対パス>/claude-wrapper.sh" \
-         --prompt "<質問本文>" \
-         --context-file "$TMPCTX" \
-         --attachment "/absolute/path/image-1.png" \
-         --attachment "/absolute/path/document.pdf"
-     ```
-   - PowerShell:
-     ```powershell
-      powershell -ExecutionPolicy Bypass -NoProfile -File "<絶対パス>\claude-wrapper.ps1" `
-         -Prompt "<質問本文>" -ContextFile $tmpCtx `
-         -AttachmentList "C:\absolute\attachments.txt"
-     ```
-
-   添付がない場合はattachmentオプションを省略する。複数指定は、bashでは
-   `--attachment`を繰り返す。PowerShellで複数指定する場合は、改行区切りの絶対パスを
-   格納したUTF-8テキストファイルを`-AttachmentList`で指定する。bashでも同じ形式を
-   `--attachment-list`で指定できる。PowerShellの`-Attachment`は単一media用とする。
-
-   質問本文に日本語などの非ASCII文字を含む場合、Windowsで `powershell -File`
-   のCLI argv境界がCP932でmanglingする可能性がある。回避策として `-Prompt` の代わりに
-   `-PromptFile` / `--prompt-file` にUTF-8で質問文を書いた一時ファイル(ASCII名)を渡す:
-   ```powershell
-   $tmpPrompt = Join-Path $env:TEMP ("claude_prompt_{0}.txt" -f (Get-Random))
-   [IO.File]::WriteAllText($tmpPrompt, "<質問本文>", (New-Object Text.UTF8Encoding($false)))
-   powershell -ExecutionPolicy Bypass -NoProfile -File "<絶対パス>\claude-wrapper.ps1" `
-       -PromptFile $tmpPrompt -ContextFile $tmpCtx
-   ```
-
-   wrapperは添付ファイルを隔離された一時ディレクトリへコピーし、その
-   ディレクトリだけをClaude Codeへ明示的に公開する。元ファイルの親ディレクトリを
-   公開せず、添付時だけClaude Codeの`Read` toolを有効にする。質問本文には
-   staging後のファイル名が自動的に追記されるため、呼び出し側でパスを埋め込まない。
-
-4. **一時ファイルを削除する:**
    ```bash
-   rm -f "$TMPCTX"
+   TMPCTX=$(mktemp "${TMPDIR:-/tmp}/claude_ctx_XXXXXX")
+   bash "$SKILL_DIR/scripts/collect-context.sh" --mode review --file "/path/My Project/foo.ts" > "$TMPCTX"
    ```
    ```powershell
-   Remove-Item $tmpCtx -Force -ErrorAction SilentlyContinue
+   $tmpCtx = Join-Path $env:TEMP ("claude_ctx_{0}.txt" -f (Get-Random))
+   powershell -ExecutionPolicy Bypass -NoProfile -File "$SKILL_DIR\scripts\collect-context.ps1" -Mode review -Path "C:\My Project\foo.ts" |
+       Out-File -FilePath $tmpCtx -Encoding UTF8
    ```
 
-5. 出力行が `[CLAUDE_WRAPPER_ERROR]` で始まる場合はClaudeの回答として扱わず、
-   wrapperの失敗として提示する。成功時だけ以下の形式で提示する:
+   引数全文を渡してキーワードから自動で選ばせる呼び方(`collect-context.sh "<引数全文>"`)も残っているが、何を送るかを自分で決めて `--mode` と `--file` を明示するほうを優先する。何も選べないときは、何を添えるかをユーザーに確かめる。
+
+3. **送信の前に中身を確かめる。** 集めた一時ファイルを読み、秘密情報(資格情報、トークン、鍵、`.env` の内容、個人情報)や依頼に関係のない内容が入っていれば取り除く。取り除けない場合や、外部へ送ってよいか分からない場合は、止まってユーザーに確かめる。黙ってsize capを掛けない(大きすぎるときは、関連する部分だけにするかをユーザーに確かめる)。
+
+4. **wrapperを呼ぶ。**
+
+   ```bash
+   bash "$SKILL_DIR/scripts/claude-wrapper.sh" \
+       --prompt "<質問本文>" --context-file "$TMPCTX" \
+       --attachment "/absolute/path/image-1.png" \
+       --attachment "/absolute/path/document.pdf"
+   ```
+   ```powershell
+   powershell -ExecutionPolicy Bypass -NoProfile -File "$SKILL_DIR\scripts\claude-wrapper.ps1" `
+       -Prompt "<質問本文>" -ContextFile $tmpCtx -AttachmentList "C:\absolute\attachments.txt"
+   ```
+
+   - 添付が無ければattachmentのオプションを省く。bashは `--attachment` をユーザーが指定した順に反復する。PowerShellで複数のときは、絶対パスを1行1件で並べたUTF-8ファイルを `-AttachmentList` で渡す(`-Attachment` は単一用)。
+   - 質問本文に日本語などの非ASCII文字があり、PowerShell版をbashなどから呼ぶときは、引数がCP932として化けることがある。`-Prompt` の代わりに、質問をUTF-8で書いたASCII名の一時ファイルを `-PromptFile` / `--prompt-file` で渡す。
+   - wrapperは添付を隔離された一時ディレクトリへコピーし、そこだけをClaude Codeへ公開する。質問本文には、コピー後のパスが自動で追記される。自分でパスを埋め込まない。Base64にしてテキストへ埋め込まない。
+   - 対応する添付は画像とPDFだけ。音声・動画は対応外で、別の形式に偽装したり、無断で変換して送り直したりしない。
+
+5. **結果を読む。**
+   - `[CLAUDE_WRAPPER_ERROR]` で始まる行があれば、Claudeの回答として扱わず、wrapperの失敗として示す(終了コード2はタイムアウト。途中までの回答があれば先に出ている。終了コード3はClaude Code側のエラーで、課金上限の超過もここに入る)。
+   - `[CLAUDE_DENIED_ACTIONS] tool=... input=...` は、Claudeが試みて、非対話実行のため自動で拒否された操作。回答があれば併記する。回答が空で失敗したときは、「toolを使わずコンテキストだけで答える」旨を質問に加えて1回だけ再実行する。
+   - 成功したときは次の形式で示し、Claudeの指摘は自分でも検証する。
 
    ```
-   ## Claude Code のセカンドオピニオン（コンテキスト付き）
+   ## Claude Code のセカンドオピニオン(コンテキスト付き)
 
    > 質問: <ユーザーの質問>
-   > コンテキスト: <添えたものの要約 (例: "git diff", "src/main.ts", ...)>
+   > コンテキスト: <添えたものの要約(例: "git diff", "src/main.ts", 画像2件)>
 
    <Claude Code の回答>
 
@@ -104,24 +70,28 @@ description: Get a second opinion from Claude Code with file content, git diff, 
    *via Claude Code CLI*
    ```
 
-6. 必要に応じて、自分自身の見解と比較したコメントを添える。
+6. **自分が作った一時ファイルだけを削除する。**
 
-## 注意
+## 権限の範囲(Claude Code 2.1.337で実測)
 
-- コンテキストはすべて Anthropic に送信される。秘匿情報（資格情報、個人情報、未公開コード）が含まれていないか送信前に確認する。
-- 添付した画像・PDFの内容もAnthropicへ送信される。ユーザーが明示していない
-  ファイルを推測で追加せず、送信対象のファイル一覧を回答に明記する。
-- 添付は通常のテキストコンテキストへBase64変換して埋め込まず、必ずwrapperの
-  attachmentオプションを使う。
-- 初期対応はClaude Codeの`Read` toolが対応する画像とPDFに限定する。音声・動画は
-  対応外であり、別形式として偽装したり無断変換して再送したりしない。
-- wrapperはMIME、ファイル数、合計byte数、サポート状態を送信前に表示する。正常な
-  大容量入力を黙って切り捨てず、過大と判断した場合は実行前にユーザーへ確認する。
-- 100KB 相当の文字数を超えると警告が出る。大きすぎる場合は関連部分のみ抜粋する。
-- スペースを含むパスは `-Path` / `--file` で明示する。互換用の引数全文からの自動検出は空白区切りのため、明示指定を優先する。
+wrapperは `--safe-mode --restricted --permission-prompts none` と、wrapperが作る一時settings(許可リストは空)でClaude Codeを起動する。ユーザーやプロジェクトの設定ファイルの許可リスト、`CLAUDE.md`、hooks、MCPは持ち込まれない。既定では空の一時ディレクトリで動き、ツールは無い(添付があるときだけRead)。
+
+## リポジトリを直接読ませる(既定では使わない)
+
+既定は、上の手順どおりコンテキストをテキストで渡す。`--read-repo <リポジトリのルートの絶対パス>`(PowerShellは `-ReadRepo`)でClaudeにリポジトリを直接読ませるのは、ユーザーがその依頼の中で明示的に指示したときだけ(例:「リポジトリを直接読ませて」「`--read-repo` で」)。「周辺のコードも見て」のような依頼は明示の指示とみなさず、周辺のファイルをテキストで渡す。前の依頼で使ったことを、次の依頼へ引き継がない。
+
+- このモードでClaudeが使えるツールは Read / Glob / Grep だけ。リポジトリ内のファイルは、`.gitignore` の対象も含めて、列挙していなくても読める。読んだ内容はAnthropicへ送信される。
+- `.env`、`.env.*`、`*.pem`、`*.key`、`*.p12`、`*.pfx` の読み取りは、一時settingsのdenyで拒否される(Grepの結果とGlobの一覧にも出ない)。ただし、それ以外の名前の認証情報(`credentials.json`、`id_rsa`、トークンを書いた設定ファイルなど)は止まらない。**実行の前に**、無視されたディレクトリの中も含めて、そうしたファイルが無いかを確かめる。見つかったら `--read-repo` を使わず、既定のテキストで渡す方式を提案する。
+- リポジトリの `CLAUDE.md`、hooks、MCP、skillsは読み込まれない(`--safe-mode`)。
+- `--read-repo` にはリポジトリのルート(`git rev-parse --show-toplevel`)を渡す。一時のコンテキストファイルはリポジトリの外に作る。`--agent-mode` やコマンド実行のopt-in(`--allow-command` など)は渡さない。
+- wrapperは実行の前後で、`HEAD`、`git status`(無視されたファイルを含む)、差分を比べる。変わっていれば `[CLAUDE_REPO_CHANGED]` を出して終了コード5で終わる。そのときは何も戻さずにユーザーへ報告する。実行前からある未追跡ファイルや無視されたファイルの中身の変更は、この比較では検出できない。
+
+## 呼び出し元のサンドボックス
+
+wrapperはClaude Codeを子プロセスとして起動する。Claude Codeはネットワークと `~/.claude/` への読み書きを必要とし、wrapperもOSの一時ディレクトリへファイルを書く。呼び出し元がコマンドをOSのサンドボックスの中で実行していて、これらを許可していない場合、起動や認証が失敗し得る。その場合は、サンドボックスの外での実行をユーザーに求める。
 
 ## 前提条件
 
-- Claude Code CLI がインストール済み: `npm install -g @anthropic-ai/claude-code`
-- 認証済み: `claude login` または `ANTHROPIC_API_KEY`
-- `git` コマンドが PATH にある（diff/log 系のコンテキストを使う場合）
+- Claude Code CLI(2.1.337で動作確認。`--restricted` と `--permission-prompts` を持たない版では動かない)がインストール・認証済み
+- `git` がPATHにある(diff / log を使う場合)
+- bash版は、JSONの解析に `python3`、`python`、`node` のいずれかを使う。どれも無いとtext出力に戻り、拒否の検知が無効になる(stderrに警告)

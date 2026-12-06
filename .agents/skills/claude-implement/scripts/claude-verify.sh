@@ -36,7 +36,8 @@ snapshot="$snapshot_dir/$snapshot_name"
 is_protected() {
   local p=${1//\\//}
   local n=${p##*/}
-  [[ $p == .git/config || $p == .git/hooks/* || $n == .env || $n == .env.* ||
+  [[ $p == .git/config || $p == .git/config.worktree || $p == .git/hooks/* || $p == .git/refs/* ||
+     $p == .git/packed-refs || $p == .git/info/exclude || $n == .env || $n == .env.* ||
      $n == *.pem || $n == *.key || $n == *.p12 || $n == *.pfx ]]
 }
 
@@ -73,13 +74,20 @@ assert_snapshot_safe() {
   done < <(find "$repo" -path "$repo/.git" -prune -o -type l -print0)
 }
 
+emit_protected() {
+  local p=$1 rel=$2 kind=file hash
+  if [[ -L $p ]]; then kind=symlink; hash=$(printf %s "$(readlink "$p")" | sha256sum | cut -d' ' -f1)
+  else hash=$(sha256sum "$p" | cut -d' ' -f1) || return 1; fi
+  printf 'protected\t%s\t%s\t%s\n' "$(printf %s "$rel" | base64 | tr -d '\r\n')" "$kind" "$hash"
+}
+
 emit_state() {
-  local out=$1 p rel kind hash
+  local out=$1 p rel kind hash gp name dir
   {
-    printf 'version\t1\nimplementation\tbash\nrepo64\t%s\n' "$(printf %s "$repo" | base64 | tr -d '\r\n')"
+    printf 'version\t2\nimplementation\tbash\nrepo64\t%s\n' "$(printf %s "$repo" | base64 | tr -d '\r\n')"
     printf 'head\t'; git -C "$repo" rev-parse HEAD
     printf 'branch\t'; git -C "$repo" symbolic-ref --quiet --short HEAD || true
-    printf 'status64\t'; git -C "$repo" -c core.quotepath=true status --porcelain=v1 --untracked-files=all |
+    printf 'status64\t'; git -C "$repo" -c core.excludesFile= -c core.quotepath=true status --porcelain=v1 --untracked-files=all |
       base64 | tr -d '\r\n'; printf '\n'
     while IFS= read -r -d '' p; do
       rel=${p#"$repo"/}
@@ -90,23 +98,18 @@ emit_state() {
         printf 'protected\t%s\t%s\t%s\n' "$(printf %s "$rel" | base64 | tr -d '\r\n')" "$kind" "$hash"
       fi
     done < <(find "$repo" -path "$repo/.git" -prune -o \( -type f -o -type l \) -print0)
-    git_config=$(git -C "$repo" rev-parse --path-format=absolute --git-path config) || return 1
     git_hooks=$(git -C "$repo" rev-parse --path-format=absolute --git-path hooks) || return 1
-    for p in "$git_config" "$git_hooks"; do
-      [[ -e $p ]] || continue
-      if [[ -d $p ]]; then
-        while IFS= read -r -d '' p; do
-          rel=".git/hooks/${p#"$git_hooks"/}"; kind=file
-          if [[ -L $p ]]; then kind=symlink; hash=$(printf %s "$(readlink "$p")" | sha256sum | cut -d' ' -f1)
-          else hash=$(sha256sum "$p" | cut -d' ' -f1) || return 1; fi
-          printf 'protected\t%s\t%s\t%s\n' "$(printf %s "$rel" | base64 | tr -d '\r\n')" "$kind" "$hash"
-        done < <(find "$p" \( -type f -o -type l \) -print0)
-      else
-        rel=.git/config; kind=file
-        if [[ -L $p ]]; then kind=symlink; hash=$(printf %s "$(readlink "$p")" | sha256sum | cut -d' ' -f1)
-        else hash=$(sha256sum "$p" | cut -d' ' -f1) || return 1; fi
-        printf 'protected\t%s\t%s\t%s\n' "$(printf %s "$rel" | base64 | tr -d '\r\n')" "$kind" "$hash"
-      fi
+    git_refs=$(git -C "$repo" rev-parse --path-format=absolute --git-path refs) || return 1
+    for name in config config.worktree packed-refs info/exclude; do
+      gp=$(git -C "$repo" rev-parse --path-format=absolute --git-path "$name") || return 1
+      if [[ -e $gp || -L $gp ]]; then emit_protected "$gp" ".git/$name" || return 1; fi
+    done
+    for dir in hooks refs; do
+      if [[ $dir == hooks ]]; then gp=$git_hooks; else gp=$git_refs; fi
+      [[ -d $gp ]] || continue
+      while IFS= read -r -d '' p; do
+        emit_protected "$p" ".git/$dir/${p#"$gp"/}" || return 1
+      done < <(find "$gp" \( -type f -o -type l \) -print0)
     done
   } | LC_ALL=C sort > "$out"
 }
@@ -120,7 +123,7 @@ if [[ $command_name == snapshot ]]; then
 fi
 [[ -f $snapshot ]] || fail "Snapshot not found"
 grep -Fqx $'implementation\tbash' "$snapshot" || fail "Snapshot implementation mismatch"
-grep -Fqx $'version\t1' "$snapshot" || fail "Snapshot version mismatch"
+grep -Fqx $'version\t2' "$snapshot" || fail "Snapshot version mismatch"
 grep -Fqx "$(printf 'repo64\t%s' "$(printf %s "$repo" | base64 | tr -d '\r\n')")" "$snapshot" ||
   fail "Snapshot repository mismatch"
 current=$(mktemp) || fail "could not create temporary file"
@@ -136,19 +139,38 @@ if [[ $(grep $'^status64\t' "$snapshot" || true) != $(grep $'^status64\t' "$curr
   printf '[CLAUDE_VERIFY_OK] working tree status changed\n'
 fi
 printf '### git status --porcelain=v1 --untracked-files=all\n'
-git -C "$repo" -c core.quotepath=true status --porcelain=v1 --untracked-files=all
+git -C "$repo" -c core.excludesFile= -c core.quotepath=true status --porcelain=v1 --untracked-files=all
 printf '### git diff HEAD --stat\n'
 git -C "$repo" diff HEAD --stat
-mapfile -t changed_lines < <(LC_ALL=C comm -3 \
-  <(grep $'^protected\t' "$snapshot" | LC_ALL=C sort || true) \
-  <(grep $'^protected\t' "$current" | LC_ALL=C sort || true))
-changed=()
 contains_exact() {
   local wanted=$1 item
   shift
   for item in "$@"; do [[ $item == "$wanted" ]] && return 0; done
   return 1
 }
+is_customization() {
+  local p=/$1 n=${1##*/}
+  case "$p" in
+    */.claude/*|*/.agents/*|*/.agent/*|*/_agents/*|*/_agent/*|*/.codex/*|*/.gemini/*|*/.github/workflows/*) return 0 ;;
+  esac
+  case "$n" in CLAUDE.md|CLAUDE.local.md|AGENTS.md|GEMINI.md|.mcp.json) return 0 ;; esac
+  return 1
+}
+status_paths=()
+while IFS= read -r -d '' entry; do
+  status_paths+=("${entry:3}")
+  if [[ ${entry:0:2} == *[RC]* ]]; then IFS= read -r -d '' entry && status_paths+=("$entry"); fi
+done < <(git -C "$repo" -c core.excludesFile= status --porcelain=v1 -z --untracked-files=all)
+warned=()
+for p in "${status_paths[@]}"; do
+  if is_customization "$p" && ! contains_exact "$p" "${warned[@]}"; then
+    warned+=("$p"); printf '[CLAUDE_VERIFY_CUSTOMIZATION] %s\n' "$p"
+  fi
+done
+mapfile -t changed_lines < <(LC_ALL=C comm -3 \
+  <(grep $'^protected\t' "$snapshot" | LC_ALL=C sort || true) \
+  <(grep $'^protected\t' "$current" | LC_ALL=C sort || true))
+changed=()
 for line in "${changed_lines[@]}"; do
   line=${line#$'\t'}
   encoded=$(printf %s "$line" | cut -f2)
