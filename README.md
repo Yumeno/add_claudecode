@@ -1,470 +1,335 @@
 # add_claudecode
 
-OpenAI Codex CLI および Google Gemini CLI から **Claude Code** にセカンドオピニオンを求めるための **Agent Skills** 集。
+OpenAI Codex CLI、Google Gemini CLI、Antigravity CLI から **Claude Code** へ、質問、レビュー、実装の委任を行うための **Agent Skills** 集。
 
-[`Yumeno/add_codexcli`](https://github.com/Yumeno/add_codexcli) の逆方向版です。あちらは Claude Code → Codex、こちらは Codex / Gemini → Claude Code。
+[`Yumeno/add_codexcli`](https://github.com/Yumeno/add_codexcli) の逆方向版です。あちらは Claude Code → Codex、こちらは Codex / Gemini / Antigravity → Claude Code。
 
-## 概要
-
-`SKILL.md` ベースの Agent Skills 形式（[agentskills.io](https://agentskills.io) 標準）で実装。Codex CLI の公式manualではユーザーSkillを `$HOME/.agents/skills/`、リポジトリ内Skillを `.agents/skills/` から読む仕様です。Gemini CLI も Agent Skills および `.agents/skills` alias 対応版で利用可能です（**1 セットのスキルで両方のツールから利用できる**ことを意図しています。Gemini 側の `.agents` alias 対応はバージョン依存があるため、認識されない場合は `~/.gemini/skills/` にも配置してください）。
-
-提供スキル:
+## 提供するスキル
 
 | スキル | 用途 |
 |---|---|
 | `ask-claude` | コンテキストなしで Claude Code に質問する |
 | `ask-claude-with-context` | ファイル / `git diff` / `git log` / 複数の画像・PDFを添えて質問・レビュー・監査 |
+| `claude-implement` | cleanなGitリポジトリでの実装委任と独立検収(画像・PDFも参照可) |
 | `set-claude-model` | wrapperの既定モデルを保存・確認 |
 | `list-claude-models` | モデル指定方法と現在のwrapper設定を確認 |
-| `claude-implement` | Claude Codeへ実装を委任し、Gitの実態を独立検収 |
 
-質問系はClaude Codeを隔離された一時ディレクトリから、ツールなし・セッション非永続で実行します。
-`claude-implement` だけは書き込みを伴う別カテゴリで、clean tree、実行前snapshot、最小ツール、
-実行後checkを必須とします。
+`ask-*` はClaude Codeに編集をさせません。`claude-implement` だけが書き込みを伴い、ユーザーが実装の委任を明示した場合に限って使います。
 
 ## 前提条件
 
-- [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) がインストール済み・認証済み
-  ```bash
-  npm install -g @anthropic-ai/claude-code
-  claude login   # または環境変数 ANTHROPIC_API_KEY を設定
-  ```
-- 質問元として以下のいずれか:
-  - [Codex CLI](https://github.com/openai/codex)（Skills 対応バージョン）
-  - [Gemini CLI](https://github.com/google-gemini/gemini-cli)（Skills 対応バージョン）
-  - [Antigravity CLI](https://antigravity.google/docs/cli-overview)（検証済み: `agy 1.0.16`）
+- [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) がインストール・認証済みであること。
+  - 動作確認は **2.1.337**。wrapperは `--restricted`、`--permission-prompts`、`--safe-mode`、`--settings` を常に付けるため、これらを持たない版では起動時にエラーになります。
+  - 本READMEの「実測」は、特記がない限り 2.1.337、Windows 11 での結果です。
+- 呼び出し元として次のいずれか: [Codex CLI](https://github.com/openai/codex)、[Gemini CLI](https://github.com/google-gemini/gemini-cli)、[Antigravity CLI](https://antigravity.google/docs/cli-overview)(いずれも Skills 対応版)
+- Windows PowerShell 5.1+、または bash
+  - bash版は、Claude Codeの出力(JSON)の解析に `python3`、`python`、`node` のいずれかを使います。どれも無い環境ではtext出力に戻り、拒否の検知が無効になります(stderrに警告)。
+  - bash版は `timeout`(GNU coreutils)または `gtimeout` を必要とします。
+- 実装委任では、対象がGitリポジトリのルートで、開始時点のworking treeがcleanであること(2回目以降は継続委任を使えます)。
 
-## クイックスタート
+## インストール
 
 ```powershell
 git clone https://github.com/Yumeno/add_claudecode.git
 Set-Location add_claudecode
-
-# Codex + Geminiへインストール
-foreach ($base in @("$env:USERPROFILE\.agents", "$env:USERPROFILE\.gemini")) {
-    New-Item -ItemType Directory -Force "$base\skills" | Out-Null
-    Get-ChildItem .agents\skills -Directory | Copy-Item -Destination "$base\skills" -Recurse -Force
-}
-
-# Antigravity CLIへインストール
+powershell -ExecutionPolicy Bypass -NoProfile -File scripts\install-for-codex.ps1
+powershell -ExecutionPolicy Bypass -NoProfile -File scripts\install-for-gemini.ps1
 powershell -ExecutionPolicy Bypass -NoProfile -File scripts\install-for-antigravity.ps1
 ```
 
-インストール後、新しいセッションを開始して次のように呼び出します。
+```bash
+bash scripts/install-for-codex.sh
+bash scripts/install-for-gemini.sh
+bash scripts/install-for-antigravity.sh
+```
+
+必要な呼び出し元のものだけを実行してください。
+
+| installer | 既定の配置先 |
+|---|---|
+| `install-for-codex` | `~/.agents/skills/` |
+| `install-for-gemini` | `~/.gemini/skills/` |
+| `install-for-antigravity` | `~/.gemini/antigravity-cli/skills/` |
+
+- 配置ルートは、bashの第1引数、PowerShellの `-DestinationRoot` で上書きできます。
+- 管理対象の5 skillだけを更新し、ほかのskillには触れません。更新に失敗した場合は、skill単位で旧版への復元を試みます。
+- 更新するときは、`git pull` の後に同じinstallerを再実行します。
+- アンインストールするには、配置先の `skills/` から管理対象の5ディレクトリを手動で削除します。モデル設定も消す場合は `~/.agents/add_claudecode/claude-wrapper.conf` を削除します。
+- プロジェクト内だけで使う場合は、リポジトリ直下の `.agents/skills/` に置きます。このリポジトリをそのまま開く場合はインストール不要です。
+- Codexのuser Skillの位置は `~/.agents/skills/` です(`~/.codex/` は設定・認証などの領域)。Gemini CLIは `~/.gemini/skills/` を一次扱いします。Antigravity CLIのglobal Skillは `~/.gemini/antigravity-cli/skills/` で、IDE向けの `~/.gemini/antigravity/skills/` とは別です。
+
+インストール後、新しいセッションを開始して呼び出します。
 
 ```text
 # Codex
 $ask-claude この設計の弱点を指摘して
+$ask-claude-with-context 現在のgit diffをClaudeにセキュリティレビューしてもらって
+$claude-implement READMEのインストール例を更新して。依存追加は禁止
 
 # Antigravity CLI
 /ask-claude この設計の弱点を指摘して
 ```
 
-## ファイル構成
+## 構成
 
-```
-add_claudecode/
-├── README.md
-├── LICENSE
-└── .agents/
-    └── skills/
-        ├── ask-claude/
-        │   ├── SKILL.md
-        │   └── scripts/
-        │       ├── claude-wrapper.sh
-        │       └── claude-wrapper.ps1
-        ├── ask-claude-with-context/
-        │   ├── SKILL.md
-        │   └── scripts/
-        │       ├── claude-wrapper.sh
-        │       ├── claude-wrapper.ps1
-        │       ├── collect-context.sh
-        │       └── collect-context.ps1
-        ├── set-claude-model/
-        │   ├── SKILL.md
-        │   └── scripts/
-        │       ├── claude-wrapper.sh
-        │       └── claude-wrapper.ps1
-        ├── list-claude-models/
-        │   ├── SKILL.md
-        │   └── scripts/
-        │       ├── claude-wrapper.sh
-        │       └── claude-wrapper.ps1
-        └── claude-implement/
-            ├── SKILL.md
-            └── scripts/
-                ├── claude-implement.sh
-                ├── claude-implement.ps1
-                ├── claude-verify.sh
-                └── claude-verify.ps1
-└── scripts/
-    ├── claude-wrapper.ps1 / .sh
-    ├── claude-implement.ps1 / .sh
-    ├── claude-verify.ps1 / .sh
-    └── tests/
-```
-
-## インストール
-
-### ユーザー全体（推奨）
-
-`~/.agents/skills/` は Codex CLI 公式manual上のユーザーSkillディレクトリです。`~/.codex/` は `AGENTS.md`、`config.toml`、認証、session、plugin/cacheなどCodex home側の領域であり、Skillのcanonicalな配置先ではありません。Gemini CLI は `~/.gemini/skills/` を一次扱いし、`~/.agents/skills/` は alias として扱う実装になっているため、両方に置くのが確実です。
-
-各Skillは、標準で必要なhelperを `$SKILL_DIR/scripts/` に同梱しています。`~/.agents/scripts/` や `~/.gemini/scripts/` へhelperを別途コピーする必要はありません。
-
-**Linux / macOS / WSL:**
-```bash
-mkdir -p ~/.agents/skills ~/.gemini/skills
-for s in ask-claude ask-claude-with-context set-claude-model list-claude-models claude-implement; do
-    cp -r ".agents/skills/$s" ~/.agents/skills/
-    cp -r ".agents/skills/$s" ~/.gemini/skills/
-    chmod +x ~/.agents/skills/$s/scripts/*.sh ~/.gemini/skills/$s/scripts/*.sh 2>/dev/null || true
-done
-```
-
-**Windows (PowerShell):**
-```powershell
-foreach ($base in @("$env:USERPROFILE\.agents\skills", "$env:USERPROFILE\.gemini\skills")) {
-    New-Item -ItemType Directory -Force -Path $base | Out-Null
-    Get-ChildItem .agents\skills -Directory | Copy-Item -Destination $base -Recurse -Force
-}
-```
-
-Codex CLI のみ使う、または Gemini CLI が `.agents` alias を認識する版なら `~/.agents/skills/` だけでも動きます。Codexで認識されない場合は、まず `/skills` と起動ログで discovery path を確認してください。公式manual上のuser Skill位置は `$HOME/.agents/skills` です。
-
-### プロジェクト内のみ
-
-リポジトリ直下の `.agents/skills/` に置くと、そのプロジェクトを Codex / Gemini で開いたときだけ有効になります。このリポジトリをそのままクローンして使う場合はインストール不要です。
-
-### Antigravity CLI
-
-Antigravity CLI 1.0.16の現行公式仕様では、workspace Skillは `.agents/skills/`、
-global Skillは `~/.gemini/antigravity-cli/skills/` に配置します。workspace配置は
-Codexと共通です。専用installerはhelper同梱済みのglobal SkillをこのAntigravity CLI専用領域へコピーします。
-詳細は[Antigravity CLI: Plugins & skills](https://antigravity.google/docs/cli/plugins)
-および[Gemini CLIからのmigration](https://antigravity.google/docs/gcli-migration)を参照してください。
+- `.agents/skills/<skill>/`: 配布するSkill。frontmatterは `name` と `description` のみ。
+- `scripts/`: helperの開発用の正本(`claude-wrapper`、`claude-implement`、`claude-verify`、`claude-implement-safety.txt`)とinstaller、テスト。
+- `.agents/skills/<skill>/scripts/`: 配布用のコピー。各Skillは必要なhelperを同梱し、共通の `$HOME/scripts` を前提にしません。
+- `tools/sync-skill-scripts`: 正本を配布用のコピーへ同期します。`scripts/` を編集したら実行してください。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -NoProfile -File scripts\install-for-antigravity.ps1
+powershell -ExecutionPolicy Bypass -NoProfile -File tools\sync-skill-scripts.ps1
+powershell -ExecutionPolicy Bypass -NoProfile -File tools\sync-skill-scripts.ps1 -Check
 ```
 
 ```bash
-bash scripts/install-for-antigravity.sh
+bash tools/sync-skill-scripts.sh
+bash tools/sync-skill-scripts.sh --check
 ```
 
-既存の同名Skillだけを置換し、他のSkillは保持します。全ファイルを一時領域へ
-stagingしてから更新するため、容量不足などのcopy失敗で旧Skillを先に失いません。
-1.0.8以降では会話切替時や `/add-dir` 後にcustom skillsが再探索されます。
+## 安全設計
 
-更新時もリポジトリで`git pull`した後、同じinstallerを再実行します。
+### 全ての呼び出しに共通
 
-```powershell
-git pull
-powershell -ExecutionPolicy Bypass -NoProfile -File scripts\install-for-antigravity.ps1
-```
+- wrapperは常に `--safe-mode --restricted --permission-prompts none --no-session-persistence` と、wrapper所有の一時settingsファイル(`--settings`。作業ディレクトリの外に作り、実行後に削除)を付けてClaude Codeを起動します。
+  - ユーザー、プロジェクト、ローカルの設定ファイル(`~/.claude/settings.json`、リポジトリの `.claude/settings.json` など)は読み込まれません。許可リストは、一時settingsの `permissions.allow`(既定は空)だけです。
+  - `CLAUDE.md`、skills、plugins、hooks、MCP、custom commandは無効です。組織の管理設定(managed settings)は引き続き有効です。
+  - 承認が必要な操作は、非対話実行のため自動で拒否されます。
+  - ファイル操作ツールは、作業ディレクトリ(と `--add-dir` で渡したディレクトリ)に閉じ込められます。
+- 一時settingsの `permissions.deny` に、`.env`、`.env.*`、`*.pem`、`*.key`、`*.p12`、`*.pfx` の読み取りを入れます。該当するファイルは、Readが拒否され、Grepの結果とGlobの一覧にも出ず、編集も拒否されました(実測)。これ以外の名前の認証情報は止まりません。
+- プロンプトはstdinで渡します。コマンドラインやプロセス一覧に出ません。
+- `--max-budget-usd` で課金の上限を付けます(質問は既定 0.25、実装委任は既定 1.00)。
+- wrapperはClaude Codeの出力(`stream-json`)を逐次解析します。
+  - 本文は到着順にstdoutへ出します。タイムアウトしても、そこまでの本文は残ります。
+  - toolの使用、session id、費用は、stderrの `CLAUDE: ...` 行に出ます。
+  - 自動で拒否された操作(`permission_denials`)は、本文の後に `[CLAUDE_DENIED_ACTIONS] tool=... input=...` として必ず出します。本文が空で拒否があるときは、`[CLAUDE_WRAPPER_ERROR]` で失敗します。
+  - 失敗は `[CLAUDE_WRAPPER_ERROR]` で始まる行で示し、LLMの回答と区別します。
+- これらはClaude Codeの権限判定に依存します。OSレベルのsandboxではありません。
 
-installerが配置する場所:
+wrapperの終了コード:
 
-| 内容 | 配置先 |
+| コード | 意味 |
 |---|---|
-| 5つのSkill | `~/.gemini/antigravity-cli/skills/` |
-| Skill同梱helper | `~/.gemini/antigravity-cli/skills/<skill>/scripts/` |
+| 0 | 成功 |
+| 1 | 入力の誤り、wrapperの失敗、本文が空 |
+| 2 | タイムアウト |
+| 3 | Claude Code側のエラー(課金上限の超過 `error_max_budget_usd` を含む) |
+| 5 | `--read-repo` の実行中にリポジトリが変化した |
 
-アンインストールする場合は、上記global skills配下の
-`ask-claude`、`ask-claude-with-context`、`set-claude-model`、
-`list-claude-models`、`claude-implement`だけを削除してください。
-モデル設定を消す場合は `~/.agents/add_claudecode/claude-wrapper.conf` も削除します。
+### モードごとの権限
 
-古いAntigravity IDE向け資料には `.agent/skills/` や
-`~/.gemini/antigravity/skills/` と書かれたものがありますが、Antigravity CLI
-1.0.16では上記の `.agents/skills/` / `~/.gemini/antigravity-cli/skills/` を使います。
+| モード | 使うスキル | 作業ディレクトリ | ツール |
+|---|---|---|---|
+| 既定 | `ask-claude`、`ask-claude-with-context` | wrapper所有の空の一時ディレクトリ | なし(添付があるときだけ Read) |
+| `--read-repo <root>` | `ask-claude-with-context`(明示されたときだけ) | 対象リポジトリ | Read / Glob / Grep |
+| `--agent-mode accept-edits` | `claude-implement`(helper経由) | 対象リポジトリ | Read / Edit / Write / Glob / Grep |
 
-### 動作確認
+accept-edits での実測:
 
-- Gemini CLI: 起動して `/skills` または `/skills list` でスキル一覧に表示されることを確認。新規追加直後は `/skills reload` が必要な場合あり。
-- Codex CLI: `/skills` でスキル一覧を表示。`$skill-name` でスキル名を入力補完できる。
-- Antigravity CLI: 新しい会話を開始するかworkspaceを追加し、slash command候補にSkill名が表示されることを確認。
-
-Antigravity CLI 1.0.16では、global pathへ置いた一時Skillをskillsのないディレクトリから
-slash commandとして直接実行し、global discoveryを確認済みです。workspace discoveryは
-公式対応ですが、headless `agy --print`による直接実行はこの環境でtimeoutしたため、
-interactive TUIの候補表示で確認してください。
-
-## 使い方
-
-### ask-claude — シンプルな質問
-
-ユーザーが自然言語で「Claude にも聞いて」「ask Claude」「セカンドオピニオン」などと頼むか、明示的にスキル名を指定すると発火します。
-
-```
-> このアーキテクチャはオーバーエンジニアリング？ Claude にも聞いて
-> Rust のライフタイムについて簡単に説明して。ask-claude で
-```
-
-明示呼び出し:
-
-| 呼び出し元 | 例 |
+| 操作 | 結果 |
 |---|---|
-| Codex | `$ask-claude この設計を評価して` |
-| Gemini | `ask-claudeを使ってこの設計を評価して` |
-| Antigravity CLI | `/ask-claude この設計を評価して` |
+| リポジトリ内のファイルの編集・新規作成 | 通る |
+| `.git/hooks/*`、`.claude/settings.json`、`.mcp.json` への書き込み | 拒否 |
+| `AGENTS.md` の作成 | 通る(検収で `[CLAUDE_VERIFY_CUSTOMIZATION]` として報告) |
+| リポジトリの外の読み取り・書き込み | 拒否 |
+| `.env` などの読み取り・編集 | 拒否(一時settingsのdeny) |
 
-### ask-claude-with-context — コンテキスト付き
+Claudeが拒否された書き込みを「成功した」と報告した例がありました。成否は、Claudeの申告ではなく、`[CLAUDE_DENIED_ACTIONS]` とGitの実態で判断してください。
 
-「レビュー」「security」「監査」「diff」などのキーワード、またはファイルパスが質問に含まれていると発火します。
+### 実装委任(`claude-implement`)
 
-```
-> このコミットをレビューして
-> security check してほしい
-> src/main.ts の型シグネチャはどう？
-> log 最近のコミットを Claude に評価してもらって
-> screenshot-before.png と screenshot-after.png のUI差分をレビューして
-> design.pdf と mockup.webp を参照して実装方針を検討して
-```
+helperは次の順で動きます。
 
-画像・PDFは複数指定できます。Claude Codeの`Read` toolに公式な対応記載がない
-音声・動画は初期対応の対象外です。添付は隔離された一時ディレクトリへコピーされ、
-元ファイルの親ディレクトリはClaude Codeへ公開されません。添付内容はAnthropicへ
-送信されるため、送信前に対象ファイルと秘匿情報の有無を確認してください。
-`claude-implement`は現時点でメディア添付に対応していません。
+1. working treeがcleanであることを確かめ、snapshot(HEAD、ブランチ、保護対象のハッシュ)を取ります。
+2. `.git/config`、`.git/config.worktree`、`.git/hooks/` 配下、それらが `include.path` / `includeIf` で読み込むファイルの状態を記録します(git guard)。
+3. 安全制約(`claude-implement-safety.txt`)と仕様をつなげ、wrapperを `accept-edits` で呼びます。
+4. Claude Codeの終了後、**gitを一度も呼ばずに** 2の状態を比べます。変化があれば `[CLAUDE_GIT_CONFIG_CHANGED]` と終了コード6で止まり、以降の検証もセッションの更新もしません(書き換えられた設定やhookは、次にgitを実行した時点でコードを実行し得るため)。記録に失敗したときは `[CLAUDE_GIT_GUARD_FAILED]` と終了コード7で、Claude Codeを起動しません。
+5. `claude-verify check` で、snapshotと現状を比べます。
+   - `[CLAUDE_VERIFY_VIOLATION]`: HEAD・ブランチの変化、保護対象の変更。保護対象は `.env` / `.env.*` / `*.pem` / `*.key` / `*.p12` / `*.pfx` / `.git/config` / `.git/config.worktree` / `.git/hooks/*` / `.git/refs/*` / `.git/packed-refs` / `.git/info/exclude`。
+   - `[CLAUDE_VERIFY_CUSTOMIZATION] <path>`: エージェント向けの設定や指示のファイル(`.claude/`、`.agents/`、`.agent/`、`_agents/`、`_agent/`、`.codex/`、`.gemini/`、`.github/workflows/` の配下、`CLAUDE.md`、`CLAUDE.local.md`、`AGENTS.md`、`GEMINI.md`、`.mcp.json`)の変更。違反にはしませんが、次に呼び出し元や他のエージェントが起動したときに効くため、内容を確かめてください。
+6. commit、push、rollbackは自動で行いません。テストは呼び出し元が実行します。
 
-#### 複数メディアを指定する
+helperの終了コード(wrapperのコードはそのまま引き継ぎます。複数が重なったときは、セッションの書き込み失敗、検収の失敗、wrapperの失敗の順で優先します):
 
-PowerShellでは、絶対パスを1行1件で記載したUTF-8ファイルを作成します。
+| コード | 意味 |
+|---|---|
+| 0 | 成功 |
+| 1 | 入力の誤り、helperの失敗、検収での違反 |
+| 2 / 3 | wrapperのタイムアウト / Claude Code側のエラー(検収は実行されます) |
+| 4 | セッションファイルを更新できなかった |
+| 6 | Gitの制御ファイルが実行中に変化した(`[CLAUDE_GIT_CONFIG_CHANGED]`) |
+| 7 | Gitの制御ファイルを記録できず、Claude Codeを起動しなかった(`[CLAUDE_GIT_GUARD_FAILED]`) |
 
-```powershell
-$attachments = @(
-    "C:\work\before.png"
-    "C:\work\after.png"
-    "C:\work\design.pdf"
-)
-[IO.File]::WriteAllLines(
-    "C:\work\attachments.txt",
-    $attachments,
-    (New-Object Text.UTF8Encoding($false))
-)
+git guardの対象外: `.git/info/` 配下、`~/.gitconfig`、環境変数によるgitの設定、実行前から `core.hooksPath` で指定されている別ディレクトリの中身。
 
-powershell -ExecutionPolicy Bypass -NoProfile `
-    -File scripts\claude-wrapper.ps1 `
-    -Prompt "1番目と2番目のUI差分を確認し、3番目の仕様と矛盾しないか評価して" `
-    -AttachmentList "C:\work\attachments.txt"
-```
+snapshotは次の場合にfail closedで拒否されます: (a) submoduleを含む(`.gitmodules` または `.git/modules/*`)、(b) リポジトリの外を指すsymlink / reparse pointがある。
 
-bashでは`--attachment`を繰り返すか、同じ1行1件のリストを使います。
+#### 保護対象の編集を承認する
+
+`.env.example` のように保護対象の編集が必要な場合は、`--allow` / `-Allow` にexact pathを渡します。bashは反復、PowerShellはcomma区切りの1引数(`-Allow ".env.example,.env.sample"`)です。
+
+`--allow` を1件でも渡すと、秘密情報の読み取りを止めるdenyが、その実行に限って全て外れます(承認したファイルを編集できるようにするため)。本物の `.env` や鍵があるリポジトリでは注意してください。
+
+#### 継続委任
+
+テストが失敗したとき、同じ変更の続きを委任できます。
 
 ```bash
-bash scripts/claude-wrapper.sh \
-  --prompt "順番に比較して" \
-  --attachment "/work/before.png" \
-  --attachment "/work/after.png"
-
-bash scripts/claude-wrapper.sh \
-  --prompt "順番に比較して" \
-  --attachment-list "/work/attachments.txt"
+bash scripts/claude-implement.sh --spec-file spec1.txt --repo /abs/repo --session /abs/outside/session.txt
+# 呼び出し元がテストを実行 → 失敗ログの要点を書いた spec2.txt を作る
+bash scripts/claude-implement.sh --spec-file spec2.txt --repo /abs/repo --session /abs/outside/session.txt
+bash scripts/claude-implement.sh --repo /abs/repo --session /abs/outside/session.txt --close-session
 ```
 
-Skill経由では、対象ファイルを明示して
-「この2枚をClaudeに比較して」のように依頼してください。送信順序を保持したまま
-`ask-claude-with-context`がwrapperを呼び出します。
+- セッションファイルはリポジトリの外に置きます。helperは、working treeの変更がセッションの記録の範囲内かを確かめ、範囲外の変更があれば一覧を出して止まります。
+- 呼び出し元のテスト実行の副産物などを取り込むときは `--adopt-changes` / `-AdoptChanges` を付けます。
+- 実行中は `<session>.lock` で並行実行を拒否します。異常終了で残ったlockは、プロセスが止まっていることを確かめて手動で削除してください。
+- セッションファイルを手で編集しないでください(整合性の検査で拒否されます)。
+- bash版で始めたセッションをPowerShell版で続けること(その逆も)はできません。同じhelperで続けてください。
 
-### キーワード自動マッピング
+### コマンド実行のopt-in
 
-| キーワード | 添えるコンテキスト |
-|---|---|
-| `review`, `レビュー`, `diff` | `git diff` + `git diff --staged` |
-| `security`, `セキュリティ`, `監査`, `audit` | `git diff` + 変更ファイル一覧 |
-| `log`, `履歴`, `history` | `git log --oneline -20` |
-| ファイルパス（既存のもの） | そのファイルの内容 |
+既定では、Claudeはシェルコマンドを実行できません。自己責任のopt-inを用意しています。`claude-implement`(と、`accept-edits` のwrapper)でだけ使えます。
 
-## 直接呼び出し
-
-スキルを介さずラッパー単体でも実行できます。
-
-```bash
-# bash
-bash scripts/claude-wrapper.sh \
-    --prompt "この2枚を比較して" --timeout 60 \
-    --attachment "/absolute/path/before.png" \
-    --attachment "/absolute/path/after.png"
-
-# PowerShell
-powershell -ExecutionPolicy Bypass -NoProfile `
-    -File "scripts\claude-wrapper.ps1" `
-    -Prompt "この2枚を比較して" -Timeout 60 `
-    -AttachmentList "C:\absolute\attachments.txt"
-```
-
-オプション:
-
-| bash | PowerShell | 説明 |
+| 目的 | bash | PowerShell |
 |---|---|---|
-| `--prompt` | `-Prompt` | （`--prompt-file` と排他、いずれか必須）Claude に送る質問 |
-| `--prompt-file` | `-PromptFile` | 質問本文をUTF-8で書いたファイルから読む(非ASCII質問の回避策) |
-| `--model` | `-Model` | モデル指定（例: `claude-opus-4-7`） |
-| `--timeout` | `-Timeout` | タイムアウト秒（デフォルト 180） |
-| `--workdir` | `-WorkDir` | claude を実行する作業ディレクトリ |
-| `--context` | `-Context` | プロンプトの前に付加する文字列 |
-| `--context-file` | `-ContextFile` | 上記をファイルから読み込む |
-| `--attachment`（反復可） | `-Attachment`（単一） | 参照する画像またはPDF |
-| `--attachment-list` | `-AttachmentList` | 添付の絶対パスを改行区切りで格納したUTF-8ファイル |
+| 許可するコマンドを1件指定 | `--allow-command "<コマンド>"` | `-AllowCommand "<コマンド>"` |
+| 複数指定(UTF-8、1行1コマンド、空行は無視、BOM・CRLF可) | `--allow-command-file <path>` | `-AllowCommandFile <path>` |
+| Bashの全コマンドを許可 | `--allow-all-commands` | `-AllowAllCommands` |
 
-対応状態:
+- **環境変数の鍵**: 環境変数 `CLAUDE_ALLOW_DANGEROUS` が厳密に `1` のときだけ有効です。呼び出しのたびに、コマンドの前に付けてください。オプションを指定しないときは、この環境変数を見ません。wrapperは、この環境変数をClaude Codeへ引き継ぎません。
+  - bash: `CLAUDE_ALLOW_DANGEROUS=1 bash .../claude-implement.sh ...`
+  - PowerShell: `try { $env:CLAUDE_ALLOW_DANGEROUS='1'; powershell -ExecutionPolicy Bypass -NoProfile -File ... } finally { Remove-Item Env:CLAUDE_ALLOW_DANGEROUS -ErrorAction SilentlyContinue }`
+- 許可したコマンドは、一時settingsの `permissions.allow` に `Bash(<コマンド>)` として入ります。各オプションは1回まで指定でき、併用すると合算されます。
+- 鍵が無いときや、入力の検証に違反したときは、Claude Codeを起動せずに終了コード1で終わります。拒否する入力は次のとおりです。
+  - 空、前後の空白(全角空白などを含む)、制御文字、不可視の書式文字
+  - `*`、`(`、`)` を含むもの(許可規則の構文と紛れるため)、`regex:` で始まるもの
+  - 1件がUTF-8で1000バイトを超えるもの、合計11件以上
+- PowerShell版に引用符を含むコマンドを渡すときは、`-AllowCommandFile` を使ってください。
+- 継続委任では、opt-inはセッションに保存されません。使うラウンドごとに指定してください。
+- 「承認を全て外す」オプション(`--dangerously-skip-permissions` 相当)は用意していません。`--restricted` と両立しないためです。
+
+実測(`--allow-command "python t.py"` を指定):
+
+| コマンド | 結果 |
+|---|---|
+| `python t.py` | 実行される |
+| `python t.py extra`、`python t.py; python -c "..."`、`python t.py && ...`、`python -c "..."` | 拒否 |
+| `echo ...`、`git status --short`、`echo x > file`(許可リストに無い) | 実行される |
+
+**危険性**: opt-inを使うと、Bashツール自体が有効になります。上の表のとおり、読み取り系のコマンドと一部のファイル操作は、許可リストに無くても実行されます。許可したコマンド(テストランナーなど)は、Claudeが書いたコードを実行し得るので、許可リストは閉じ込めになりません。コマンドから実行されるコードには、ファイル操作ツールの閉じ込めも、秘密情報のdenyも効きません。ネットワークも止まりません。git guardは `.git/config` や `.git/hooks` の書き換えを検出して止まりますが、対象外のファイルがあります。
+
+### リポジトリを直接読ませる(`--read-repo`)
+
+既定では、`ask-claude-with-context` は `git diff` などをテキストで渡します。差分の周辺のコードをClaudeに読ませたいときは、依頼の中で「リポジトリを直接読ませて」と明示すると、wrapperの `--read-repo <リポジトリのルート>`(`-ReadRepo`)を使います。明示は依頼ごとに必要です。
+
+- ツールは Read / Glob / Grep だけです。リポジトリ内のファイルは、`.gitignore` の対象も含めて読めます。読んだ内容はAnthropicへ送信されます。
+- `.env` や鍵の拡張子のファイルはdenyで止まりますが、それ以外の名前の認証情報は止まりません。スキルは事前にそうしたファイルを確かめ、見つかればテキストで渡す方式を提案します。
+- リポジトリの `CLAUDE.md`、hooks、MCPは読み込まれません。
+- wrapperは実行の前後で、`HEAD`、`git status`(無視されたファイルを含む)、差分を比べ、変わっていれば `[CLAUDE_REPO_CHANGED]` と終了コード5で知らせます。実行前からある未追跡ファイルや無視されたファイルの中身の変更は検出できません。
+
+## 添付(画像・PDF)
+
+```bash
+bash scripts/claude-wrapper.sh --prompt "順番に比較して" \
+  --attachment "/work/before.png" --attachment "/work/after.png"
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -NoProfile -File scripts\claude-wrapper.ps1 `
+    -Prompt "順番に比較して" -AttachmentList "C:\work\attachments.txt"
+```
+
+- bashは `--attachment` を反復するか、絶対パスを1行1件で並べたUTF-8ファイルを `--attachment-list` で渡します。PowerShellは `-AttachmentList`(単一なら `-Attachment`)。
+- 元のファイルを直接公開せず、wrapper所有の一時ディレクトリへ連番の名前でコピーし、そこだけを `--add-dir` で渡します。順序、元のファイル名、MIME、byte数をmanifestにします。
+- 拡張子ではなくmagic bytesで判定します。ディレクトリ、symlink / reparse point、認識できない形式を拒否します。
+- 既定のモードでは、`--workdir` と併用できません(読み取り範囲を広げないため)。`claude-implement` と `--read-repo` では併用できます。
+- 黙ってsize capを掛けません。送信の前に、件数と総byte数をstderrに出します。
+- 添付の内容はAnthropicへ送信されます。
 
 | 状態 | 形式 |
 |---|---|
-| `probe-verified` | PNG（複数画像の順序と実内容をClaude Code 2.1.200で確認） |
+| `probe-verified` | PNG(複数画像の順序と実内容を Claude Code 2.1.200 で確認) |
 | `experimental` | JPEG、GIF、WebP、BMP、TIFF、SVG、PDF |
 | `unsupported` | 音声、動画、未知のバイナリ |
 
-拡張子ではなくmagic bytesで判定します。正常ワークロードを一律size capで切り捨てず、
-送信前にファイル数と総byte数を表示します。
+## wrapperのオプション
 
-## 設計方針
-
-- **Agent Skills 形式**: `SKILL.md` + `scripts/` の標準構造。Codex / Gemini 両対応。
-- **CLI 経由**: Anthropic API を直接呼ばず `claude -p` を使う。認証・課金・モデル選択は Claude Code 側に委ねる。
-- **stdin 経由でプロンプトを渡す**: コマンドライン長制限と引数解釈リスクを回避。
-- **外部依存ゼロ**: Markdown / bash / PowerShell のみ。npm パッケージなし。
-- **クロスプラットフォーム**: Windows PowerShell 5.1+ と bash の両方に対応。
-- **失敗sentinel**: wrapper/helperの失敗をLLM回答と誤認しない。
-- **課金上限**: 非対話呼び出しに `--max-budget-usd` を設定可能。
-- **独立検収**: 実装委任ではClaudeの自己申告ではなくGit snapshot/checkで確認。
+| bash | PowerShell | 説明 |
+|---|---|---|
+| `--prompt` | `-Prompt` | 質問(`--prompt-file` と排他、いずれか必須) |
+| `--prompt-file` | `-PromptFile` | 質問をUTF-8のファイルから読む |
+| `--context` / `--context-file` | `-Context` / `-ContextFile` | 質問の前に付けるコンテキスト |
+| `--attachment`(反復可) / `--attachment-list` | `-Attachment` / `-AttachmentList` | 画像・PDF |
+| `--model` | `-Model` | モデル(例: `sonnet`、`opus`) |
+| `--timeout` | `-Timeout` | 秒(既定 180) |
+| `--max-budget-usd` | `-MaxBudgetUsd` | 課金上限(既定 0.25) |
+| `--workdir` | `-WorkDir` | 作業ディレクトリ |
+| `--read-repo` | `-ReadRepo` | リポジトリを直接読ませる |
+| `--agent-mode` | `-AgentMode` | `default`(既定)/ `accept-edits`(`--workdir` 必須) |
+| `--no-secret-deny` | `-NoSecretDeny` | 秘密情報の読み取りのdenyを外す |
+| `--allow-command` / `--allow-command-file` / `--allow-all-commands` | `-AllowCommand` / `-AllowCommandFile` / `-AllowAllCommands` | コマンド実行のopt-in |
+| `--set-model` / `--show-model` | `-SetModel` / `-ShowModel` | 既定モデルの保存 / 表示 |
 
 ## モデル設定
 
-解決順位は、wrapperの `-Model` / `--model`、環境変数 `CLAUDE_WRAPPER_MODEL`、
-`claude-wrapper.conf`、Claude Code既定の順です。未指定時のモデル名は推測表示しません。
-Skill同梱wrapperから実行した場合でも、設定ファイルはSkillごとに分散させず、
-配置元に応じた共通位置を使います。
+解決の順位は、`--model` / `-Model`、環境変数 `CLAUDE_WRAPPER_MODEL`、設定ファイル、Claude Code既定の順です。設定ファイルはSkillごとに分けず、次の共通の場所を使います。環境変数 `CLAUDE_WRAPPER_CONFIG` があれば、そのパスを優先します。
 
 | 配置 | 設定ファイル |
 |---|---|
 | repo内 `.agents/skills/.../scripts/` | repo直下 `scripts/claude-wrapper.conf` |
 | user/global Skill | `~/.agents/add_claudecode/claude-wrapper.conf` |
 
-Claude Code CLIには現時点で契約上利用可能な全モデルの列挙コマンドがないため、
-`list-claude-models` は現在設定とCLIの指定方法を表示します。実際の利用可否は認証・契約に依存します。
+Claude Code CLIには、契約上利用できる全モデルを列挙するコマンドが無いため、`list-claude-models` は現在の設定と指定方法だけを示します。
 
-```text
-# Codex
-$set-claude-model sonnet
-$list-claude-models
+## Windowsで非ASCIIのpath・質問を扱う
 
-# Antigravity CLI
-/set-claude-model sonnet
-/list-claude-models
-```
-
-## Claudeへ実装を委任する
-
-`claude-implement`は質問ではなく、Claude Codeへファイル編集を許可するSkillです。
-開始時にGit working treeがcleanである必要があります。
-
-```text
-# Codex
-$claude-implement READMEのインストール例を更新し、関連テストを実行して
-
-# Antigravity CLI
-/claude-implement READMEのインストール例を更新し、関連テストを実行して
-```
-
-実行前snapshotと実行後checkで、HEAD、branch、変更ファイル、`.env`や鍵などの
-保護対象を検査します。commit、push、rollbackは自動実行しません。
-
-保護対象ファイル(`.env` / `.env.*` / `*.pem` / `*.key` / `*.p12` / `*.pfx` /
-`.git/config` / `.git/hooks/*`) の編集が必要な場合、`-Allow` / `--allow` に
-exact pathを渡してユーザー承認済みの変更として通します。PowerShellの多値指定は
-`powershell -File`のCLI境界仕様のためcomma区切り1引数: `-Allow ".env.example,.env.sample"`。
-bashは `--allow` を繰り返し指定できます。
-
-以下の条件では snapshot が fail closed で拒否されます: (a) リポジトリが submodule を
-含む(`.gitmodules` または `.git/modules/*` の存在)、(b) リポジトリ内にリポジトリ外を
-指す symlink / reparse point が存在する。
-
-## Windows で非ASCII path (日本語など) を扱う
-
-`powershell -File claude-implement.ps1 -Repo <path>` を bash などの UTF-8 shell 経由で
-呼ぶ場合、CLI argv 境界で path が CP932 として mangling される可能性があります。回避策として
-`-RepoFile` / `--repo-file` にUTF-8で path を書いたASCII名の一時ファイルを渡します。
+`powershell -File ... -Repo <path>` をbashなどのUTF-8 shell経由で呼ぶと、引数の境界でCP932として化けることがあります。pathや質問をUTF-8で書いたASCII名の一時ファイルを、`-RepoFile` / `--repo-file`、`-PromptFile` / `--prompt-file` で渡してください。
 
 ```powershell
-# PowerShell
-"C:\Users\ユーザー\プロジェクト" | Out-File -Encoding utf8NoBOM $env:TEMP\claude-repo.txt
+[IO.File]::WriteAllText("$env:TEMP\claude-repo.txt", "C:\Users\ユーザー\プロジェクト", (New-Object Text.UTF8Encoding($false)))
 powershell -File claude-implement.ps1 -SpecFile spec.txt -RepoFile "$env:TEMP\claude-repo.txt"
 ```
 
-```bash
-# bash
-printf '%s' "/path/to/日本語/repo" > /tmp/claude-repo.txt
-bash claude-implement.sh --spec-file spec.txt --repo-file /tmp/claude-repo.txt
-```
+## 運用上の注意
 
-同様に `claude-wrapper` は `-Prompt` の代わりに `-PromptFile` / `--prompt-file` で
-非ASCII質問文をUTF-8ファイル経由で渡せます。`-Repo` / `-Prompt` と `-RepoFile` / `-PromptFile`
-は排他で、どちらか一方が必須です。ASCII path / prompt なら従来通り `-Repo` / `-Prompt` を使えます。
+- **送信先はAnthropic**: 質問、コンテキスト、添付、`--read-repo` や実装委任でClaudeが読んだファイルの内容は、Anthropicへ送信されます。
+- **呼び出し元のサンドボックス**: wrapperはClaude Codeを子プロセスとして起動します。Claude Codeはネットワークと `~/.claude/` への読み書きを必要とし、wrapperもOSの一時ディレクトリに作業ディレクトリ、添付のコピー、一時settingsを書きます。呼び出し元(Codexなど)がコマンドをOSのサンドボックスの中で実行していて、これらを許可していない場合、起動や認証が失敗し得ます。その場合は、サンドボックスの外でwrapperを実行してください(サンドボックスごとの挙動は未実測)。
+- **PowerShell版の `.cmd` 実行**: `claude` が `.cmd` の場合、内部でcmd.exeによる解釈が入ります。プロンプトはstdinで、許可コマンドは一時settingsのファイルで渡すので引数には載りませんが、シェルの解釈を完全に避けているわけではありません。また、既定のモード(ツールなし)で渡す空の引数 `--tools ""` が `.cmd` 経由で落ちる可能性があります(未実測。動作確認はnativeの `claude.exe` で行っています)。
+- **opt-inで起動したプロセス**: コマンド実行のopt-inで、Claudeが起動したプロセスが出力のパイプを握ったまま残ると、wrapperの終了が遅れることがあります。
 
 ## テスト
 
-実Claude通信を必要としないunit test:
+実通信を必要としないunit test(fake CLIを使います):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -NoProfile -File scripts\tests\test-wrapper.ps1
-powershell -ExecutionPolicy Bypass -NoProfile -File scripts\tests\test-context.ps1
-powershell -ExecutionPolicy Bypass -NoProfile -File scripts\tests\test-verify.ps1
-powershell -ExecutionPolicy Bypass -NoProfile -File scripts\tests\test-implement.ps1
-powershell -ExecutionPolicy Bypass -NoProfile -File scripts\tests\test-install-antigravity.ps1
-powershell -ExecutionPolicy Bypass -NoProfile -File scripts\tests\test-skill-bundles.ps1
+Get-ChildItem scripts\tests\test-*.ps1 | ForEach-Object {
+    powershell -ExecutionPolicy Bypass -NoProfile -File $_.FullName
+}
 ```
 
-bash版は対応する `.sh` を実行します。実Claudeを呼ぶE2Eは課金・レート制限の影響があるため、
-unit testと分離し、必要時だけ代表ケースを1件実行してください。
+```bash
+for t in scripts/tests/test-*.sh; do bash "$t"; done
+```
 
-## セキュリティ
+`test-implement` は時間がかかります(Windowsのbashで20分前後、PowerShellで10分前後)。テスト名を引数に渡すと、そのテストだけを実行できます。
 
-- **送信先は Anthropic**: `ask-claude-with-context` ではファイル内容や `git diff` が Anthropic API に送信される。秘匿情報を含むリポジトリでの自動利用には注意。
-- **メディア添付も外部送信**: 指定した画像・PDFもAnthropicへ送信される。wrapperは
-  MIME、個数、合計byte数、サポート状態を送信前に表示し、元ファイルではなく
-  隔離コピーだけをClaude Codeへ公開する。音声・動画は対応外。
-- **stdin 渡し**: プロンプトはプロセスリスト（`ps`、Process Explorer）に表示されない。
-- **PowerShell 版の `.cmd` 実行について**: `Process.Start(UseShellExecute=false)` で `claude.cmd` を起動するが、`.cmd` 内部では cmd.exe による解釈が行われる。プロンプトを引数ではなく stdin で渡すことでコマンド注入リスクを抑えているが、シェル解釈を完全に避けているわけではない点に注意。
-
-## 既知の制約
-
-- **自動パス検出の制約**: 互換用の引数全文からの検出は空白区切りです。スペース入りパスはPowerShellの `-Path`、bashの `--file` で明示してください。
+実際のClaude Codeを呼ぶE2Eは課金とレート制限の影響があるため、必要なときだけ代表ケースを1件ずつ実行してください。
 
 ## トラブルシューティング
 
-### スキルが認識されない
-- 配置場所が `~/.agents/skills/<name>/SKILL.md`（または Gemini なら `~/.gemini/skills/<name>/SKILL.md`）になっているか確認。
-- Codex: 公式manual上のuser Skill位置は `~/.agents/skills/`。`~/.codex/` は `AGENTS.md`、設定、認証、session、plugin/cacheなどCodex home側の領域。
-- Gemini: `/skills reload` または再起動。`/skills list` で表示確認。`.agents` alias を認識しないバージョンでは `~/.gemini/skills/` に置く。
-- Codex: バージョンが Skills 対応のものか確認。`/skills` で一覧表示。
-- Antigravity CLI: global配置が
-  `~/.gemini/antigravity-cli/skills/<name>/SKILL.md`になっているか確認し、
-  新しい会話を開始する。Antigravity 2.0 IDE向けの
-  `~/.gemini/antigravity/skills/`と混同しない。
-- `SKILL.md` の YAML frontmatter（`name`, `description`）に構文エラーがないか確認。
+- **スキルが認識されない**: 配置先(上の表)と、`SKILL.md` のfrontmatterを確かめ、新しいセッションを開始します。Geminiは `/skills reload`、Codexは `/skills` で確認できます。
+- **`unknown option '--restricted'` など**: Claude Codeが古い版です。更新してください。
+- **`claude: command not found`**: `npm install -g @anthropic-ai/claude-code` などでインストールします。
+- **認証エラー**: `claude login`、または `ANTHROPIC_API_KEY` を設定します。
+- **終了コード2**: タイムアウトです。`--timeout 300` などで延ばします。
+- **終了コード3で `error_max_budget_usd`**: 課金上限を使い切りました。`--max-budget-usd` を上げます。
+- **`[CLAUDE_DENIED_ACTIONS]` が出て回答が空**: Claudeが使えないツールを使おうとしています。質問に「toolを使わずコンテキストだけで答える」旨を加えてください。
+- **bash版で `'timeout' (or 'gtimeout') is required`**: macOSでは `brew install coreutils` で `gtimeout` が入ります。
 
-### `claude: command not found`
-```bash
-npm install -g @anthropic-ai/claude-code
-```
+## 運用方針
 
-### 認証エラー
-```bash
-claude login
-```
-または `ANTHROPIC_API_KEY="sk-ant-..."` を設定。
-
-### タイムアウト
-デフォルト 180 秒。`--timeout 300` または `-Timeout 300` で延長。
-
-### bash 版でタイムアウトが効かない
-bash 版は `timeout`（GNU coreutils）または `gtimeout` を使う。macOS 標準には入っていないため:
-```bash
-brew install coreutils  # gtimeout が入る
-```
-どちらも見つからない場合は、タイムアウトなしで実行せずエラー終了する。
+個人開発・個人管理のプロジェクトです。利用・forkは歓迎しますが、issueやPRへの応答・取り込みは保証しません。脆弱性の報告は、issueではなく [SECURITY.md](SECURITY.md) の手順でお願いします。
 
 ## ライセンス
 

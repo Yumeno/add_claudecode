@@ -1,35 +1,32 @@
 ---
 name: ask-claude
-description: Get a second opinion from Claude Code (Anthropic's `claude` CLI) on a design decision, bug investigation, or programming question. Use when the user wants a cross-check from a different model, says "ask Claude" / "Claude にも聞いて" / "セカンドオピニオン", or directly invokes this skill by name. Does NOT include file content or diffs — use ask-claude-with-context for code review or audit tasks.
+description: 設計判断、不具合の調査、プログラミングの質問について、Claude Code(Anthropicの `claude` CLI)にセカンドオピニオンを求める。ユーザーが「Claudeにも聞いて」「ask Claude」のようにClaudeへの質問を明示した場合、またはこのスキルを名前で呼んだ場合に使う。ファイルの内容やdiffは添えない(コードレビューや監査には ask-claude-with-context を使う)。
 ---
 
 # ask-claude — Claude Code にセカンドオピニオンを求める
 
-ユーザーの質問をそのまま Claude Code (`claude -p`) に投げて、回答を取得し提示します。
+ユーザーの質問を Claude Code に送り、回答を示す。質問の内容はAnthropicへ送信される。
 
 ## 手順
 
-1. **ラッパーの絶対パスを特定する。** このSkillに同梱された
-   `$SKILL_DIR/scripts/claude-wrapper.*` を使う。
+1. この `SKILL.md` のディレクトリ直下の `scripts/` を絶対パスへ解決する。現在の作業ディレクトリを前提にしない。
 
-2. **OS を判定し、特定したラッパーを絶対パスで呼び出す。** プロンプトは stdin で渡されるためコマンドライン長制限を受けない。
+2. 同梱のwrapperを絶対パスで呼ぶ。質問はstdinで渡されるので、コマンドラインの長さの制限を受けない。
 
-   - Linux / macOS / WSL:
-     ```bash
-     bash "<絶対パス>/claude-wrapper.sh" --prompt "<ユーザーの質問>"
-     ```
-   - Windows (PowerShell):
-     ```powershell
-     powershell -ExecutionPolicy Bypass -NoProfile -File "<絶対パス>\claude-wrapper.ps1" -Prompt "<ユーザーの質問>"
-     ```
+   ```bash
+   bash "<解決したscripts>/claude-wrapper.sh" --prompt "<ユーザーの質問>"
+   ```
+   ```powershell
+   powershell -ExecutionPolicy Bypass -NoProfile -File "<解決したscripts>\claude-wrapper.ps1" -Prompt "<ユーザーの質問>"
+   ```
 
    主なオプション:
-   - `--prompt` / `-Prompt` — （必須）質問本文
-   - `--model` / `-Model` — 例: `claude-opus-4-7`、`claude-sonnet-4-6`
-   - `--timeout` / `-Timeout` — タイムアウト秒（デフォルト 180）
+   - `--prompt` / `-Prompt`: 質問本文。日本語などを含み、PowerShell版をbashなどから呼ぶときは、UTF-8のファイルを `--prompt-file` / `-PromptFile` で渡す(引数がCP932として化けるのを避ける)
+   - `--model` / `-Model`: 例 `sonnet`、`opus`
+   - `--timeout` / `-Timeout`: 秒(既定 180)
+   - `--max-budget-usd` / `-MaxBudgetUsd`: 課金上限(既定 0.25)
 
-3. 出力行が `[CLAUDE_WRAPPER_ERROR]` で始まる場合はClaudeの回答として扱わず、
-   wrapperの失敗として提示する。成功時だけ以下の形式で提示する:
+3. 出力に `[CLAUDE_WRAPPER_ERROR]` で始まる行があれば、Claudeの回答として扱わず、wrapperの失敗として示す。成功したときだけ次の形式で示す。
 
    ```
    ## Claude Code のセカンドオピニオン
@@ -42,15 +39,19 @@ description: Get a second opinion from Claude Code (Anthropic's `claude` CLI) on
    *via Claude Code CLI*
    ```
 
-4. 必要に応じて、自分自身の見解と比較したコメントを添える。
+4. 必要に応じて、自分の見解と比べたコメントを添える。
 
-## 前提条件
+## 権限の範囲
 
-- Claude Code CLI が PATH にある: `npm install -g @anthropic-ai/claude-code`
-- 認証済み: `claude login` または `ANTHROPIC_API_KEY` 環境変数
+wrapperは `--safe-mode --restricted --permission-prompts none` と、wrapperが作る一時settings(許可リストは空)で、空の一時ディレクトリからClaude Codeを起動する。ツールは無く、ユーザーやプロジェクトの設定、`CLAUDE.md`、hooks、MCPは持ち込まれない。
 
 ## エラー対応
 
-- ラッパーが exit 2 を返した → タイムアウト。`--timeout 300` 等で延長して再試行を提案。
-- ラッパーが exit 1 + 「empty output」を返した → `claude login` が必要、または認証切れの可能性をユーザーに伝える。
-- `claude: command not found` → インストール手順を案内。
+- 終了コード2: タイムアウト。途中までの回答があれば先に出ている。`--timeout 300` などで延ばして再試行を提案する。
+- 終了コード3: Claude Code側のエラー。メッセージに課金上限の超過(`error_max_budget_usd`)とあれば、`--max-budget-usd` を上げるかをユーザーに確かめる。認証のエラーなら `claude login` を案内する。
+- `claude: command not found`: インストール手順を案内する。
+- 呼び出し元がコマンドをOSのサンドボックスの中で実行していると、ネットワークや `~/.claude/` への読み書きが塞がれて、起動や認証が失敗し得る。その場合は、サンドボックスの外での実行をユーザーに求める。
+
+## 前提条件
+
+- Claude Code CLI(2.1.337で動作確認。`--restricted` と `--permission-prompts` を持たない版では動かない)がPATHにあり、認証済み(`claude login` または `ANTHROPIC_API_KEY`)

@@ -9,6 +9,7 @@ description: claude-wrapperのデフォルトモデルを保存・確認する�
 `claude-wrapper.conf` を管理する。Skill同梱wrapperから実行した場合でも設定は
 Skillごとに分散させず、repo配置ならrepo直下 `scripts/claude-wrapper.conf`、
 user/global配置なら `~/.agents/add_claudecode/claude-wrapper.conf` を使う。
+環境変数 `CLAUDE_WRAPPER_CONFIG` があれば、そのパスを優先する。
 
 ## 手順
 

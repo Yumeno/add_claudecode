@@ -239,3 +239,67 @@ Codex homeであると整理した。
 - `git diff --check`
 
 symlink系テストはWindows権限都合で既存通りskipされた。
+
+## 2026-12-06: 権限設計の見直しと機能追加
+
+### 背景
+
+`add_antigravitycli` と比べ、権限設計と機能の差分を洗い出した。方針と仕様は
+`development/PLAN-permission-hardening.md` にまとめた。設計の前提は、Claude Code 2.1.337 を
+使い捨てリポジトリで実測して決めた。
+
+### 実装
+
+- wrapper
+  - 常に `--safe-mode --restricted --permission-prompts none --no-session-persistence` と、
+    wrapper所有の一時settings(`--settings`)で起動する。
+  - 一時settingsのdenyに、秘密情報のファイル名パターンの読み取りを入れた(`--no-secret-deny` で外せる)。
+  - 出力を `stream-json` で逐次解析し、本文を到着順に出す。自動で拒否された操作を
+    `[CLAUDE_DENIED_ACTIONS]` として出す。
+  - 終了コードを整理した(2 タイムアウト、3 Claude Code側のエラー、5 `--read-repo` 中の変化)。
+  - `--read-repo`、`--agent-mode accept-edits`、コマンド実行のopt-in
+    (`--allow-command` / `--allow-command-file` / `--allow-all-commands` と環境変数の鍵)を追加した。
+  - 設定ファイルの場所を `CLAUDE_WRAPPER_CONFIG` で上書きできる。`timeout -k` を使う。
+- `claude-implement`
+  - Claude Codeを直接呼ばず、wrapperを `accept-edits` で呼ぶ。
+  - Gitの制御ファイルの記録と比較(git guard、終了コード6 / 7)を追加した。
+  - 継続委任(`--session` / `--adopt-changes` / `--close-session`、lock)を追加した。
+  - 添付(`--attachment` / `--attachment-list`)とopt-inの転送を追加した。
+  - 安全制約を `claude-implement-safety.txt` に分けた。
+- `claude-verify`
+  - 保護対象に `.git/config.worktree`、`.git/refs/*`、`.git/packed-refs`、`.git/info/exclude` を加えた。
+  - エージェント向けの設定・指示ファイルの変更を `[CLAUDE_VERIFY_CUSTOMIZATION]` として報告する。
+  - snapshotの形式をversion 2にした。
+- 配布
+  - `install-for-codex` / `install-for-gemini` を追加し、`install-for-antigravity` を同じ方式
+    (管理対象のskillだけを入れ替え、失敗時は旧版へ戻す)に書き換えた。
+  - `tools/sync-skill-scripts` を追加した(正本から各skillのbundleへの同期と `--check`)。
+- 文書
+  - 各 `SKILL.md` を、明示されたときだけ起動する方針と新しい手順に書き直した。
+  - READMEを書き直し、`SECURITY.md` とissueテンプレートを追加した。
+
+### 見送り
+
+- 画像生成の取り込み(Claude Codeに該当機能が無い)。
+- 承認を全て外すオプション(`--restricted` と両立しない)。
+- `.claude/skills` への配布(呼び出し元がClaude Codeではないため)。
+
+### 検証
+
+- fake CLIによるテスト: `test-wrapper`、`test-verify`、`test-implement`、`test-skill-bundles`、
+  `test-install-codex` / `-gemini` / `-antigravity` の `.sh` と `.ps1`。
+  symlinkを使うテストは、Windowsの権限の都合でskipされる(bash側)。
+- 実CLI(2.1.337、haiku、使い捨てリポジトリ)での代表ケース:
+  - 質問(bash)
+  - 実装委任(bash / PowerShell): リポジトリ内の編集は通り、`.env` の読み取りは拒否されて
+    `[CLAUDE_DENIED_ACTIONS]` に出た。`.git/hooks` には書かれなかった。
+  - `--read-repo`(bash): 読み取りは通り、`.env` は拒否された。
+  - opt-in(bash): 鍵なしは起動前に拒否。鍵ありでは、許可したコマンドは実行され、
+    引数を足したものは拒否された。
+
+### 既知の制約
+
+- npmの `.cmd` shim経由のPowerShell版では、空の引数 `--tools ""` が落ちる可能性がある(未実測)。
+- opt-inで起動されたプロセスが出力のパイプを握ったまま残ると、wrapperの終了が遅れ得る。
+- bash版とPowerShell版の間で、セッションは引き継げない。
+- `test-implement` は時間がかかる(Windowsのbashで20分前後)。
