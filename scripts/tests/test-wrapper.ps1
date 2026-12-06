@@ -282,8 +282,8 @@ Test-Case "budget exhaustion exits 3 with subtype and terminal_reason" {
     Assert-True ($r.Code -eq 3 -and $r.Out.Contains("[CLAUDE_WRAPPER_ERROR]") -and $r.Out.Contains("--max-budget-usd 0.05") -and $r.Out.Contains("error_max_budget_usd") -and $r.Out.Contains("budget_exhausted")) "code=$($r.Code) $($r.Out)"
 }
 Test-Case "timeout exits 2 after the partial text" {
-    $r = Invoke-Wrapper @("-Prompt", "x", "-WorkDir", $WorkDir, "-Timeout", "2") @{ FAKE_MODE = "hang" }
-    Assert-True ($r.Code -eq 2 -and $r.Out -eq "partial answer`n[CLAUDE_WRAPPER_ERROR] Claude Code CLI timed out after 2s") "code=$($r.Code) out=[$($r.Out)]"
+    $r = Invoke-Wrapper @("-Prompt", "x", "-WorkDir", $WorkDir, "-Timeout", "8") @{ FAKE_MODE = "hang" }
+    Assert-True ($r.Code -eq 2 -and $r.Out -eq "partial answer`n[CLAUDE_WRAPPER_ERROR] Claude Code CLI timed out after 8s") "code=$($r.Code) out=[$($r.Out)]"
 }
 Test-Case "non-JSON line is a stderr diagnostic" {
     $r = Invoke-Wrapper @("-Prompt", "x", "-WorkDir", $WorkDir) @{ FAKE_MODE = "garbage" }

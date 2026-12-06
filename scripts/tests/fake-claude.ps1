@@ -99,7 +99,13 @@ switch ($mode) {
         Out-Result "success" "false" "" "completed" '[{"tool_name":"Write","tool_input":{"file_path":"x.txt"}}]'
     }
     "budget" { Out-Line $init; Out-Result "error_max_budget_usd" "true" "" "budget_exhausted" "[]"; exit 1 }
-    "hang" { Out-Line $init; Out-Text "partial answer"; Start-Sleep -Seconds 20; exit 0 }
+    "hang" {
+        Out-Line $init
+        Out-Text "partial answer"
+        [Console]::Out.Flush()
+        Start-Sleep -Seconds 20
+        exit 0
+    }
     "garbage" {
         Out-Line $init; Out-Line "this is not json {"; Out-Text "after garbage"
         Out-Result "success" "false" "after garbage" "completed" "[]"

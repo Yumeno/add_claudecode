@@ -676,6 +676,14 @@ try {
     if ($timedOut) {
         & taskkill /T /F /PID $process.Id 2>$null | Out-Null
         $process.WaitForExit()
+        # Drain ready lines after stopping the producer. A descendant may
+        # still hold the pipe open, so do not wait for another read or EOF.
+        while ($lineTask.Status -eq [Threading.Tasks.TaskStatus]::RanToCompletion) {
+            $line = $lineTask.Result
+            if ($null -eq $line) { break }
+            Handle-Line $line
+            $lineTask = $process.StandardOutput.ReadLineAsync()
+        }
         Fail 2 "Claude Code CLI timed out after ${Timeout}s"
     }
     $exitCode = $process.ExitCode
